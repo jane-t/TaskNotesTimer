@@ -12,13 +12,18 @@
 <div class="section">
   <div class="section-title">API Connection</div>
   <div class="field">
-    <label>TaskNotes HTTP API Port</label>
+    <label>Server Address</label>
+    <input type="text" id="apiHost" placeholder="127.0.0.1" spellcheck="false" autocapitalize="off">
+    <div class="hint">127.0.0.1 = TaskNotes on this computer. For a timer server, enter its name or IP</div>
+  </div>
+  <div class="field">
+    <label>API Port</label>
     <input type="number" id="apiPort" value="8080" min="1" max="65535">
-    <div class="hint">Default: 8080 — set in Obsidian → TaskNotes → Integrations → HTTP API</div>
+    <div class="hint">TaskNotes default: 8080 (Obsidian → TaskNotes → Integrations → HTTP API). Timer server: 8090</div>
   </div>
   <div class="field">
     <label>API Auth Token</label>
-    <input type="text" id="apiToken" placeholder="From TaskNotes → Integrations → HTTP API">
+    <input type="text" id="apiToken" placeholder="From TaskNotes or the timer server">
   </div>
   <button id="btn-test">Test Connection</button>
   <div id="test-result" style="font-size:11px;margin-top:6px;color:#6b7280;"></div>
@@ -59,7 +64,7 @@
   <div class="field">
     <label>Poll Interval (ms)</label>
     <input type="number" id="pollInterval" value="3000" min="1000" max="30000" step="500">
-    <div class="hint">How often to check TaskNotes for timer changes (e.g. 3000 = 3 seconds)</div>
+    <div class="hint">How often to check for timer changes (e.g. 3000 = 3 seconds)</div>
   </div>
 </div>
 

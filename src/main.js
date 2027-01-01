@@ -10,13 +10,17 @@ let state = {
   activeTaskId: null,
   activeTaskTitle: '',
   startTime: null,
-  sessionElapsed: 0,
   tasks: [],
-  settings: { apiPort: 8080, apiToken: '', opacity: 0.95, pollInterval: 3000 },
+  settings: { apiHost: '127.0.0.1', apiPort: 8080, apiToken: '', opacity: 0.95, pollInterval: 3000 },
 };
 
 let timerInterval = null;
 let pollTimer     = null;
+
+// Counts START/STOP presses, so a poll that was already in flight when one was
+// pressed can't overwrite its result.
+let actionCount = 0;
+let actionBusy  = false;
 
 // Tolerate transient poll failures before showing the disconnect banner.
 let pollFailCount = 0;
@@ -52,7 +56,7 @@ function fmtTime(secs) {
 }
 
 const CONN_HINT_DEFAULT = connHint.textContent;
-const CONN_HINT_AUTH    = 'API token missing or wrong — copy it from TaskNotes → Integrations → HTTP API into ⚙ Settings';
+const CONN_HINT_AUTH    = 'API token missing or wrong — copy it from TaskNotes or the timer server into ⚙ Settings';
 
 function setConnected(ok, error = '') {
   connHint.textContent = /HTTP 401/.test(error) ? CONN_HINT_AUTH : CONN_HINT_DEFAULT;
@@ -73,15 +77,18 @@ function extractSessions(data) {
 }
 function sessionTaskId(s)    { return s?.task?.id    ?? null; }
 function sessionTaskTitle(s) { return s?.task?.title ?? null; }
-function sessionStartTime(s) { return s?.session?.startTime ? new Date(s.session.startTime).getTime() : Date.now(); }
-function sessionElapsed(s)   { return (s?.session?.elapsedMinutes ?? 0) * 60; }
+function sessionStartTime(s) {
+  const start = new Date(s?.session?.startTime ?? NaN).getTime();
+  return Number.isNaN(start) ? Date.now() - (s?.session?.elapsedMinutes ?? 0) * 60000 : start;
+}
 
 // ── Timer tick ────────────────────────────────────────────────────────────────
 function startLocalTick() {
   stopLocalTick();
   timerInterval = setInterval(() => {
     if (!state.startTime) return;
-    const elapsed = state.sessionElapsed + Math.floor((Date.now() - state.startTime) / 1000);
+    // Never negative, even if the server's clock is slightly ahead.
+    const elapsed = Math.max(0, Math.floor((Date.now() - state.startTime) / 1000));
     display.textContent = fmtTime(elapsed);
   }, 500);
 }
@@ -92,7 +99,9 @@ function stopLocalTick() {
 
 // ── API polling ───────────────────────────────────────────────────────────────
 async function pollActiveTimer() {
+  const actionsBefore = actionCount;
   const res = await api('GET', '/api/time/active');
+  if (actionBusy || actionCount !== actionsBefore) return;
 
   if (!res.ok) {
     // Auth failures aren't transient — report them straight away.
@@ -116,12 +125,11 @@ async function pollActiveTimer() {
       state.activeTaskId = taskId;
       state.activeTaskTitle = sessionTaskTitle(active) || taskId;
       state.startTime = sessionStartTime(active);
-      state.sessionElapsed = sessionElapsed(active);
       applyRunningUI();
       startLocalTick();
     }
   } else {
-    if (state.running) stopTimer(false);
+    if (state.running) showStopped();
   }
 }
 
@@ -157,7 +165,7 @@ async function loadTasks() {
   });
   if (prev) taskSelect.value = prev;
 
-  statusText.textContent = `${state.tasks.length} tasks loaded`;
+  if (!state.running) statusText.textContent = `${state.tasks.length} tasks loaded`;
 }
 
 // ── UI updates ────────────────────────────────────────────────────────────────
@@ -181,6 +189,14 @@ function applyIdleUI() {
 }
 
 // ── Controls ──────────────────────────────────────────────────────────────────
+// Run one START/STOP at a time.
+async function runAction(action) {
+  if (actionBusy) return;
+  actionBusy = true;
+  actionCount++;
+  try { await action(); } finally { actionBusy = false; }
+}
+
 async function startTimer() {
   const taskId = taskSelect.value;
   if (!taskId) { statusText.textContent = 'Select a task first'; return; }
@@ -188,19 +204,23 @@ async function startTimer() {
   statusText.textContent = 'Starting…';
   btnStart.disabled = true;
 
+  const failed = (error) => {
+    statusText.textContent = 'Failed: ' + (error || '?');
+    btnStart.disabled = false;
+  };
+
   const activeRes = await api('GET', '/api/time/active');
-  const sessions = extractSessions(activeRes?.data?.data);
-  for (const session of sessions) {
+  if (!activeRes.ok) return failed(activeRes.error);
+  for (const session of extractSessions(activeRes.data?.data)) {
     const id = sessionTaskId(session);
-    if (id) await api('POST', `/api/tasks/${encodeURIComponent(id)}/time/stop`);
+    if (!id) continue;
+    const stopped = await api('POST', `/api/tasks/${encodeURIComponent(id)}/time/stop`);
+    if (!stopped.ok || !stopped.data?.success) return failed(stopped.data?.error || stopped.error);
   }
 
   const res = await api('POST', `/api/tasks/${encodeURIComponent(taskId)}/time/start`);
   if (!res.ok || !res.data?.success) {
-    const errMsg = res.data?.error || res.error || '?';
-    statusText.textContent = 'Failed: ' + errMsg;
-    btnStart.disabled = false;
-    return;
+    return failed(res.data?.error || res.error);
   }
 
   const task = state.tasks.find(t => (t.id || t.path) === taskId);
@@ -208,24 +228,32 @@ async function startTimer() {
   state.activeTaskId = taskId;
   state.activeTaskTitle = task?.title || taskId;
   state.startTime = Date.now();
-  state.sessionElapsed = 0;
 
   applyRunningUI();
   startLocalTick();
 }
 
-async function stopTimer(sendApi = true) {
-  stopLocalTick();
+async function stopTimer() {
+  if (!state.activeTaskId) return;
+  statusText.textContent = 'Stopping…';
+  btnStop.disabled = true;
 
-  if (sendApi && state.activeTaskId) {
-    statusText.textContent = 'Stopping…';
-    await api('POST', `/api/tasks/${encodeURIComponent(state.activeTaskId)}/time/stop`);
+  const res = await api('POST', `/api/tasks/${encodeURIComponent(state.activeTaskId)}/time/stop`);
+  if (!res.ok || !res.data?.success) {
+    // Keep showing the timer: it is still running as far as we know. If it was
+    // in fact stopped, the next poll will show that.
+    statusText.textContent = '⚠ Stop failed: ' + (res.data?.error || res.error || '?');
+    btnStop.disabled = false;
+    return;
   }
+  showStopped();
+}
 
+function showStopped() {
+  stopLocalTick();
   state.running = false;
   state.activeTaskId = null;
   state.startTime = null;
-  state.sessionElapsed = 0;
   applyIdleUI();
 }
 
@@ -235,8 +263,8 @@ function restartPolling() {
 }
 
 // ── Event listeners ───────────────────────────────────────────────────────────
-btnStart.addEventListener('click', startTimer);
-btnStop.addEventListener('click', () => stopTimer(true));
+btnStart.addEventListener('click', () => runAction(startTimer));
+btnStop.addEventListener('click', () => runAction(stopTimer));
 document.getElementById('btn-settings').addEventListener('click', () => invoke('open_settings'));
 document.getElementById('btn-close').addEventListener('click', () => invoke('quit_app'));
 
@@ -244,7 +272,7 @@ listen('settings-updated', (event) => {
   state.settings = event.payload;
   applyOpacity();
   restartPolling();
-  // Port/token may have changed — refresh now rather than waiting 30s.
+  // Address/port/token may have changed — refresh now rather than waiting 30s.
   loadTasks();
   pollActiveTimer();
 });

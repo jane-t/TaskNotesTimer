@@ -6,6 +6,7 @@ local HTTP API.
 
 | Version | Date | Platform | Headline |
 |---------|------|----------|----------|
+| [2.1.0](#v210--timer-server-support) | 2027-01-01 | Tauri | Connect to a timer server; failed-stop and elapsed-time fixes |
 | [2.0.1](#v201--tasknotes-4x-auth--windows-fixes) | 2026-09-24 | Tauri | TaskNotes 4.x auth support + Windows fixes |
 | [2.0.0](#v200--lightweight-tauri-rebuild) | 2026-07-12 | Tauri | Rebuilt on Tauri — ~97% smaller installers |
 | [1.0.4](#v104--connection-stability-on-slower-machines) | 2026-07-11 | Electron | Tolerate transient connection blips |
@@ -16,6 +17,19 @@ local HTTP API.
 
 > Installers are published on the [GitHub Releases page](https://github.com/jane-t/TaskNotesTimer/releases)
 > from **v1.0.2** onward. Both macOS (`.dmg`) and Windows (`.exe`) builds are unsigned.
+
+---
+
+## v2.1.0 — Timer server support
+**2027-01-01** · Tauri
+
+- **Server Address setting**: the app can talk to a timer server on the home network as
+  well as TaskNotes on this computer (still the default). Settings saved by 2.0.1 are kept.
+- **Failed stops are shown**: if STOP doesn't get through, the timer keeps showing as
+  running with the error, instead of going Idle. START no longer starts a new timer when
+  the old one couldn't be stopped.
+- **Elapsed time fixed**: a timer already running when the app opened, or started
+  elsewhere, was counted twice (10 minutes in, it showed 20). Only the display was wrong.
 
 ---
 

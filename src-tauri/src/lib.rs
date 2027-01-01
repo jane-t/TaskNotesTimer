@@ -7,10 +7,15 @@ use tauri::menu::{Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, State, WebviewWindow};
 
+/// Used instead of "localhost", which can resolve to ::1.
+const LOCAL_HOST: &str = "127.0.0.1";
+
 // ── Settings ────────────────────────────────────────────────────────────────
 #[derive(Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+// Missing fields take their default, so new settings don't reset saved ones.
+#[serde(rename_all = "camelCase", default)]
 struct AppSettings {
+    api_host: String,
     api_port: u16,
     api_token: String,
     always_on_top: bool,
@@ -22,6 +27,7 @@ struct AppSettings {
 impl Default for AppSettings {
     fn default() -> Self {
         AppSettings {
+            api_host: LOCAL_HOST.into(),
             api_port: 8080,
             api_token: String::new(),
             always_on_top: true,
@@ -33,6 +39,24 @@ impl Default for AppSettings {
 }
 
 struct SettingsState(Mutex<AppSettings>);
+
+/// Tidy a typed server address; blank means this computer.
+fn clean_host(input: &str) -> Result<String, String> {
+    let host = input.trim();
+    let host = host.strip_prefix("http://").unwrap_or(host);
+    let host = host.strip_suffix('/').unwrap_or(host);
+    if host.is_empty() || host.eq_ignore_ascii_case("localhost") {
+        return Ok(LOCAL_HOST.into());
+    }
+    if host
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
+    {
+        Ok(host.into())
+    } else {
+        Err("Server address should be a name or IP only, e.g. 192.168.1.10 (port goes in its own box)".into())
+    }
+}
 
 fn settings_path(app: &AppHandle) -> std::path::PathBuf {
     let dir = app
@@ -69,8 +93,9 @@ fn get_settings(state: State<'_, SettingsState>) -> AppSettings {
 fn save_settings(
     app: AppHandle,
     state: State<'_, SettingsState>,
-    settings: AppSettings,
-) -> AppSettings {
+    mut settings: AppSettings,
+) -> Result<AppSettings, String> {
+    settings.api_host = clean_host(&settings.api_host)?;
     {
         let mut guard = state.0.lock().unwrap();
         *guard = settings.clone();
@@ -83,7 +108,7 @@ fn save_settings(
         // Opacity is applied in the renderer (CSS on the widget container).
         let _ = win.emit("settings-updated", &settings);
     }
-    settings
+    Ok(settings)
 }
 
 // Must be async: building a window from a sync command deadlocks on Windows,
@@ -98,26 +123,28 @@ fn quit_app(app: AppHandle) {
     app.exit(0);
 }
 
-/// Proxy an HTTP request to the TaskNotes API on 127.0.0.1. Pinned to IPv4 to
-/// avoid the localhost -> ::1 resolution problem. Port/token come from saved
-/// settings unless explicitly overridden (used by the Test Connection button).
+/// Proxy an HTTP request to the TaskNotes API, or a server offering the same
+/// calls. Host/port/token come from saved settings unless explicitly overridden
+/// (used by the Test Connection button).
 #[tauri::command]
 async fn api_request(
     state: State<'_, SettingsState>,
     method: String,
     path: String,
     body: Option<Value>,
+    host: Option<String>,
     port: Option<u16>,
     token: Option<String>,
 ) -> Result<Value, String> {
-    let (cfg_port, cfg_token) = {
+    let (cfg_host, cfg_port, cfg_token) = {
         let s = state.0.lock().unwrap();
-        (s.api_port, s.api_token.clone())
+        (s.api_host.clone(), s.api_port, s.api_token.clone())
     };
+    let host = clean_host(&host.unwrap_or(cfg_host))?;
     let port = port.unwrap_or(cfg_port);
     let token = token.unwrap_or(cfg_token);
 
-    let url = format!("http://127.0.0.1:{}{}", port, path);
+    let url = format!("http://{}:{}{}", host, port, path);
     let client = reqwest::Client::new();
 
     let mut req = match method.to_uppercase().as_str() {
@@ -136,7 +163,16 @@ async fn api_request(
         .timeout(Duration::from_secs(8))
         .send()
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| {
+            // Short, as the widget has room for only a line or two.
+            if e.is_timeout() {
+                "no reply from server".to_string()
+            } else if e.is_connect() {
+                "can't reach server".to_string()
+            } else {
+                e.without_url().to_string()
+            }
+        })?;
 
     let status = resp.status();
     let json = resp.json::<Value>().await.map_err(|e| e.to_string())?;
@@ -257,4 +293,35 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_saved_by_2_0_1_are_kept() {
+        let old = r#"{"apiPort":8123,"apiToken":"abc","alwaysOnTop":false,
+                      "opacity":0.66,"position":"bottom-right","pollInterval":5000}"#;
+        let s: AppSettings = serde_json::from_str(old).unwrap();
+        assert_eq!(s.api_host, "127.0.0.1");
+        assert_eq!((s.api_port, s.api_token.as_str()), (8123, "abc"));
+        assert_eq!((s.always_on_top, s.opacity), (false, 0.66));
+        assert_eq!((s.position.as_str(), s.poll_interval), ("bottom-right", 5000));
+    }
+
+    #[test]
+    fn host_is_tidied_or_refused() {
+        for (typed, want) in [
+            ("", "127.0.0.1"),
+            ("localhost", "127.0.0.1"),
+            (" 192.168.1.10 ", "192.168.1.10"),
+            ("http://server.local/", "server.local"),
+        ] {
+            assert_eq!(clean_host(typed).unwrap(), want);
+        }
+        for typed in ["192.168.1.10:8090", "https://x", "a/b", "user@host", "a b"] {
+            assert!(clean_host(typed).is_err(), "{typed}");
+        }
+    }
 }

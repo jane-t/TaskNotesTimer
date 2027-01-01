@@ -55,8 +55,9 @@ Click the **⚙** button (or the tray → Settings) to open Settings:
 
 | Setting | Default | Description |
 |---------|---------|-------------|
-| API Port | 8080 | Must match TaskNotes HTTP API port |
-| API Token | (blank) | Required by current TaskNotes — copy it from TaskNotes → Integrations → HTTP API |
+| Server Address | 127.0.0.1 | This computer. For a timer server, its name or IP (no port) |
+| API Port | 8080 | Must match the TaskNotes HTTP API port (timer server: 8090) |
+| API Token | (blank) | Required by current TaskNotes — copy it from TaskNotes → Integrations → HTTP API. A timer server has its own token |
 | Screen Position | Top Right | Where the overlay appears |
 | Always on Top | On | Float above all other windows |
 | Opacity | 95% | How transparent the widget is |
@@ -71,10 +72,11 @@ Use **Test Connection** to verify the API is reachable before saving.
 - The overlay polls `GET /api/time/active` to detect timers started inside Obsidian
 - START calls `POST /api/tasks/:id/time/start`; STOP calls `POST /api/tasks/:id/time/stop`
 - The task list comes from `POST /api/tasks/query` (open + in-progress tasks)
-- All HTTP goes through the Rust core, pinned to IPv4 `127.0.0.1` to avoid `localhost`
-  resolving to IPv6 `::1`
+- All HTTP goes through the Rust core. `localhost` is treated as IPv4 `127.0.0.1`, to avoid
+  it resolving to IPv6 `::1`
+- Requests are plain HTTP, so only use a server on a network you trust
 
-Because it uses TaskNotes' own API, all session data is written directly to your vault's
+When connected to TaskNotes, all session data is written directly to your vault's
 YAML frontmatter — exactly the same as using TaskNotes itself.
 
 ---
@@ -91,8 +93,12 @@ YAML frontmatter — exactly the same as using TaskNotes itself.
 
 ## Troubleshooting
 
-**"Cannot connect to TaskNotes API"** — make sure Obsidian is running, the HTTP API is
+**"Cannot connect"** — check the address and port. For TaskNotes, make sure Obsidian is running, the HTTP API is
 enabled, and the port matches (default 8080).
+
+**"can't reach server" with a timer server (macOS)** — macOS asks once to let the app find
+devices on your local network: choose **Allow**. If you missed it, turn it on in System
+Settings → Privacy & Security → Local Network.
 
 **macOS "app can't be opened because it's from an unidentified developer"** — right-click
 the app → Open → Open, or run `xattr -cr "/Applications/TaskNotes Timer.app"`.
